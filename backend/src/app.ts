@@ -4,6 +4,7 @@ import { env } from './config/env.js';
 import tweetRoutes from './routes/tweet.routes.js';
 import investorRoutes from './routes/investor.routes.js';
 import signalRoutes from './routes/signal.routes.js';
+import stockRoutes from './routes/stock.routes.js';
 
 const app = express();
 
@@ -17,6 +18,7 @@ app.use(express.json());
 app.use('/api/tweets', tweetRoutes);
 app.use('/api/investors', investorRoutes);
 app.use('/api/signals', signalRoutes);
+app.use('/api/stocks', stockRoutes);
 app.get('/api/health', (_req, res) => {
   res.json({
     status: 'ok',
