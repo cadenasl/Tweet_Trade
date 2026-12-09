@@ -10,8 +10,9 @@
 |-----------|--------|
 | Backend foundation & HTTP API | ✅ Working |
 | Investor/tweet endpoints | ✅ Working |
-| Rule-based signal analyzer | 🔄 Drafted, pending verification |
-| Alpha Vantage integration | 📋 Planned |
+| Rule-based signal analyzer | ✅ Unit tested |
+| Alpha Vantage integration & caching | ✅ Implemented |
+| Signal performance analysis | ✅ Implemented |
 | Nuxt dashboard | 📋 Planned |
 
 ## ✨ Features
@@ -21,11 +22,12 @@
 | Standalone Express REST API | ✅ Working |
 | Fictional investors & simulated tweets | ✅ Working |
 | Investor-specific tweet filtering | ✅ Working |
-| Stock cashtag extraction & ticker deduplication | 🔄 Drafted |
-| Rule-based sentiment & trading intent classification | 🔄 Drafted |
-| Financial signals endpoint & analyzer tests | 🔄 Pending verification |
-| Alpha Vantage historical prices & caching | 📋 Planned |
-| Historical signal performance & investor comparison | 📋 Planned |
+| Stock cashtag extraction & ticker deduplication | ✅ Working |
+| Rule-based sentiment & trading intent classification | ✅ Working |
+| Financial signals endpoint & analyzer tests | ✅ Working |
+| Alpha Vantage historical prices with 24-hour cache & in-flight request deduplication | ✅ Working |
+| Parallel market-data fetching for analysis | ✅ Working |
+| Historical signal performance & investor comparison | ✅ Working |
 | Interactive Nuxt dashboard & stock charts | 📋 Planned |
 
 
@@ -39,7 +41,7 @@
 | **Development** | tsx, npm |
 | **Data** | Typed in-memory TypeScript fixtures |
 | **Frontend** (planned) | Nuxt 4, Vue 3, TypeScript, Tailwind CSS, Chart.js |
-| **Market Data** (planned) | Alpha Vantage REST API |
+| **Market Data** | Alpha Vantage REST API |
 ## 🏗️ Architecture
 
 The backend is a **standalone Express application**, not a Nuxt API. The planned frontend communicates via HTTP REST, enabling independent development and deployment of both applications.
@@ -47,18 +49,25 @@ The backend is a **standalone Express application**, not a Nuxt API. The planned
 ```mermaid
 flowchart TD
     UI[Nuxt Frontend - planned] -->|REST / JSON| API[Express API]
-    API --> TS[Tweet Service]
+    API --> R[Routes]
+    R --> C[Controllers]
+    C --> TS[Tweet Service]
     TS --> D[Investor & Tweet Fixtures]
-    API --> A[Rule-based Signal Analyzer]
+    C --> A[Rule-based Signal Analyzer]
     TS --> A
-    A -.-> M[Market Data Service - planned]
-    M -.-> AV[Alpha Vantage API]
-    A -.-> P[Performance Engine - planned]
-    M -.-> P
+    C --> AN[Analysis Service]
+    AN --> TS
+    AN --> A
+    AN --> M[Market Data Service]
+    M --> AV[Alpha Vantage API]
+    AN --> P[Performance Service]
+    M --> P
 ```
 
 **Design Principles:**
-- Business logic is **decoupled from HTTP routing** for testability and reusability
+- **Routes** only map endpoints to handlers
+- **Controllers** validate requests, call services, and shape HTTP responses
+- **Services** contain business logic and are decoupled from Express for testability and reuse
 - Tweet service **abstracts the data source** — fixtures can be swapped for external APIs or databases
 - Each service has well-defined responsibilities and type safety through TypeScript
 ## 🚀 Getting Started
@@ -67,7 +76,7 @@ flowchart TD
 
 - **Node.js** 24 LTS (recommended)
 - **npm**
-- **Alpha Vantage API key** (required for future market-data integration)
+- **Alpha Vantage API key** (required)
 
 ### Installation
 
@@ -91,7 +100,7 @@ FRONTEND_URL=http://localhost:3000
 ALPHA_VANTAGE_API_KEY=your_api_key_here
 ```
 
-> ⚠️ **Never commit** your actual API key or `.env` file. The Zod configuration currently requires a nonempty key at startup for type safety.
+> ⚠️ **Never commit** your actual API key or `.env` file. The Zod configuration requires a nonempty key at startup.
 
 ### Start the Development Server
 
@@ -123,8 +132,9 @@ Verify at: **http://localhost:4000/api/health**
 | GET | `/api/tweets?investorId=investor-001` | Filter tweets by investor | ✅ |
 | GET | `/api/signals` | Analyze tweets & return signals | 🔄 |
 | GET | `/api/signals?investorId=investor-002` | Filter analysis by investor | 🔄 |
-| GET | `/api/stocks/:symbol` | Historical stock prices | 📋 |
-| GET | `/api/analysis` | Enriched signals & performance | 📋 |
+| GET | `/api/stocks/:symbol` | Historical daily prices for a 1–5 letter symbol | ✅ |
+| GET | `/api/analysis` | Signals, market data & investor performance | ✅ |
+| GET | `/api/analysis?period=10` | Evaluate exits after 1, 5 (default), or 10 trading sessions | ✅ |
 
 ### Quick Test
 
@@ -140,7 +150,24 @@ curl 'http://localhost:4000/api/tweets?investorId=investor-001'
 
 # Analyze signals
 curl http://localhost:4000/api/signals
+
+# Historical prices
+curl http://localhost:4000/api/stocks/AAPL
+
+# Performance analysis over 10 trading sessions
+curl 'http://localhost:4000/api/analysis?period=10'
 ```
+
+### Error Responses
+
+| Endpoint | Status | Cause |
+|----------|--------|-------|
+| `/api/tweets`, `/api/signals` | 400 | `investorId` is not a single string |
+| `/api/stocks/:symbol` | 400 | Symbol is not 1–5 letters |
+| `/api/stocks/:symbol` | 429 | Alpha Vantage rate limit reached |
+| `/api/stocks/:symbol` | 502 | Market data unavailable or provider error |
+| `/api/analysis` | 400 | `period` is not 1, 5 or 10 |
+| `/api/analysis` | 500 | Analysis could not be generated |
 ### Signal Response Example
 
 Expected output from the signals endpoint using initial fixtures:
@@ -190,14 +217,18 @@ The analyzer extracts uppercase stock cashtags using regex, splits tweets into c
 - **Multi-ticker handling:** Tweets like *"Bullish on $AAPL but bearish on $TSLA"* produce two separate signals
 - **Comment filtering:** General commentary without cashtags produces no signals
 - **Deduplication:** Unique tickers are deduplicated across signals (11 signals → 5 unique tickers reduces API requests)
-## 📊 Market Data & Performance (Planned)
+## 📊 Market Data & Performance
 
-### Integration Strategy
+### Market Data
 
-The next milestone integrates Alpha Vantage's `TIME_SERIES_DAILY` endpoint:
-- Normalize daily OHLCV prices into internal `StockHistory` models
-- Implement response caching to handle quota limits
-- Server-side credential management
+The market-data service uses Alpha Vantage's `TIME_SERIES_DAILY` endpoint:
+- Validates and normalizes daily OHLCV prices into internal `StockHistory` models
+- Caches each ticker for 24 hours and shares concurrent requests for the same ticker
+- Uses a 10-second request timeout
+- Keeps the API key on the server
+- Analysis fetches unique tickers in parallel; a failed ticker is reported in `summary.unavailableTickers` without failing the whole response
+
+> Parallel fetching can hit Alpha Vantage's rate limits as the ticker list grows. Add a concurrency limit if needed.
 
 ### Performance Calculations
 
@@ -230,19 +261,33 @@ tweet-trade/
 │   │   ├── routes/
 │   │   │   ├── investor.routes.ts        # GET /api/investors
 │   │   │   ├── tweet.routes.ts           # GET /api/tweets
-│   │   │   └── signal.routes.ts          # GET /api/signals
+│   │   │   ├── signal.routes.ts          # GET /api/signals
+│   │   │   ├── stock.routes.ts           # GET /api/stocks/:symbol
+│   │   │   └── analysis.routes.ts        # GET /api/analysis
+│   │   ├── controllers/
+│   │   │   ├── investor.controller.ts    # Investor request handling
+│   │   │   ├── tweet.controller.ts       # Tweet request handling
+│   │   │   ├── signal.controller.ts      # Signal request handling
+│   │   │   ├── stock.controller.ts       # Stock request handling
+│   │   │   └── analysis.controller.ts    # Analysis request handling
 │   │   ├── services/
 │   │   │   ├── tweet.service.ts          # Tweet filtering & retrieval
-│   │   │   └── analyzer.service.ts       # Signal analysis logic
+│   │   │   ├── analyzer.service.ts       # Signal analysis logic
+│   │   │   ├── alpha-vantage.service.ts  # Market data, caching & errors
+│   │   │   ├── performance.service.ts    # Signal & investor performance
+│   │   │   └── analysis.service.ts       # End-to-end analysis orchestration
 │   │   ├── types/
 │   │   │   ├── investor.ts               # Investor type definitions
 │   │   │   ├── tweet.ts                  # Tweet type definitions
 │   │   │   ├── signal.ts                 # Signal type definitions
-│   │   │   └── stock.ts                  # Stock type definitions
+│   │   │   ├── stock.ts                  # Stock type definitions
+│   │   │   └── performance.ts            # Performance type definitions
 │   │   ├── app.ts                        # Express app setup
 │   │   └── server.ts                     # Server entry point
 │   ├── tests/
-│   │   └── analyzer.test.ts              # Analyzer unit tests
+│   │   ├── analyzer.test.ts              # Analyzer unit tests
+│   │   ├── analysis.service.test.ts      # Parallel ticker fetching tests
+│   │   └── routes.test.ts                # Stock & analysis endpoint tests
 │   ├── .env.example
 │   ├── package.json
 │   └── tsconfig.json
@@ -252,7 +297,7 @@ tweet-trade/
 ```
 ## 🧪 Testing
 
-The analyzer test suite covers eight cases:
+The analyzer tests cover:
 - Ticker extraction
 - Duplicate removal
 - General commentary filtering
@@ -260,6 +305,8 @@ The analyzer test suite covers eight cases:
 - Buy intent detection
 - Negation handling
 - Mixed sentiment across multiple tickers
+
+Additional tests cover the stock and analysis endpoints (validation, success and error responses) and parallel ticker fetching with partial failures.
 
 ```bash
 # Run unit tests
@@ -271,16 +318,15 @@ npm run typecheck
 # Build for production
 npm run build
 ```
-
-> ⚠️ **Note:** Local test results have not yet been confirmed in development environment.
 ## 🗺️ Roadmap
 
 - [x] Initialize standalone Node.js & TypeScript backend
 - [x] Create fictional investors and simulated tweets
 - [x] Verify investor and tweet REST endpoints
-- [ ] Verify signal analyzer, endpoint and unit tests
-- [ ] Integrate Alpha Vantage and cache market data
-- [ ] Implement historical performance calculations
+- [x] Verify signal analyzer, endpoint and unit tests
+- [x] Integrate Alpha Vantage and cache market data
+- [x] Implement historical performance calculations
+- [ ] Add retries and concurrency limits for market-data requests
 - [ ] Build Nuxt dashboard with investor comparisons and stock charts
 - [ ] Add investor/ticker filters and tweet annotations
 - [ ] **Stretch goals:** Interactive tweet simulator, LLM-powered analysis, news sentiment integration, paper trading mode
@@ -294,7 +340,7 @@ This is a **local educational prototype**, not a production-ready trading system
   - Shared sentiment across clauses may not parse correctly
   - Repeated ticker mentions within a clause may cause issues
 - **Trade simulation** — buy/sell language is a directional heuristic, not evidence of actual trades
-- **Return calculations** (future) will initially exclude:
+- **Return calculations** exclude:
   - Corporate actions and dividends
   - Transaction costs and slippage
 - **Not investment advice** — signals are analytical scores for prototyping purposes only
